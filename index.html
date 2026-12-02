@@ -6386,12 +6386,16 @@ async function cargarContratoRemoto(token) {
       const b64    = token.split('-').join('+').split('_').join('/')
       const padded = b64 + '=='.slice(0, (4 - b64.length % 4) % 4)
       const raw    = atob(padded)
-      // Try URI-decoded first, then direct JSON parse as fallback
-      try {
-        payload = JSON.parse(decodeURIComponent(raw))
-      } catch(_e) {
-        payload = JSON.parse(raw)
-      }
+      // El link se arma como base64 de bytes UTF-8: hay que recomponer los caracteres
+      // (si no, "Crédito" se ve "CrÃ©dito"). Se prueba el formato actual y los anteriores.
+      const _intentos = [
+        () => decodeURIComponent(escape(raw)),   // formato actual: UTF-8 → base64
+        () => decodeURIComponent(raw),           // formato anterior: con %XX
+        () => raw                                // texto plano
+      ]
+      payload = null
+      for (const _f of _intentos) { try { payload = JSON.parse(_f()); break } catch(_e) {} }
+      if (!payload) throw new Error('payload inválido')
     } catch(e1) {
       try {
         const raw = atob(token.split('-').join('+').split('_').join('/') + '=='.slice(0,(4-token.length%4)%4))
