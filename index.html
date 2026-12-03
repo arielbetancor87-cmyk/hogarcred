@@ -2035,9 +2035,9 @@ select.form-input option{background:var(--s2)}
 // ════════════════════════════════════════════════════
 const DB = {
   usuarios: [
-    { id:'u1', username:'ariel', password:'1234', nombreCompleto:'Ariel García', esAdmin:true, activo:true,
+    { id:'u1', username:'ariel', nombreCompleto:'Ariel García', esAdmin:true, activo:true,
       permisos:['ver_clientes','crear_clientes','cobrar_cuotas','anular_cobranzas','refinanciar','ver_informes','config_sistema'] },
-    { id:'u2', username:'marcos', password:'1234', nombreCompleto:'Marcos López', esAdmin:false, activo:true,
+    { id:'u2', username:'marcos', nombreCompleto:'Marcos López', esAdmin:false, activo:true,
       permisos:['ver_clientes','crear_clientes','cobrar_cuotas'] },
   ],
   clientes: [
@@ -4881,8 +4881,9 @@ function guardarUsuario() {
   if (!nom||!usr||!pwd||pwd.length<6){showToast('Completá todos los campos (mín. 6 chars en contraseña)','⚠️');return}
   if (DB.usuarios.find(u=>u.username===usr)){showToast('El usuario ya existe','⚠️');return}
   const nuevo={id:uid(),username:usr,password:pwd,nombreCompleto:nom,esAdmin:false,activo:true,permisos:newUserPerms}
+  const _pwdPlano = nuevo.password; delete nuevo.password
   DB.usuarios.push(nuevo)
-  supaGuardar('usuarios',{id:nuevo.id,username:nuevo.username,password:nuevo.password,nombre_completo:nuevo.nombreCompleto,es_admin:false,activo:true,permisos:JSON.stringify(nuevo.permisos||[])}).catch(()=>{})
+  supaGuardar('usuarios',{id:nuevo.id,username:nuevo.username,password:_pwdPlano,nombre_completo:nuevo.nombreCompleto,es_admin:false,activo:true,permisos:JSON.stringify(nuevo.permisos||[])}).catch(()=>{})
   registrarAuditoria('CREACION_USUARIO','usuario',nuevo.id,{username:usr,nombre:nom})
   showToast('✅ Usuario creado')
   closeModal('modal-usuario')
@@ -5337,6 +5338,7 @@ function toggleAdmPerm(key) {
   renderAdmPermsGrid()
 }
 
+let _admNuevaClave = null
 function guardarUsuarioAdmin() {
   if (!sesion?.esAdmin) { showToast('Sin permisos para esta acción','⚠️'); return }
   const nom=$('adm-nombre').value.trim(), usr=$('adm-user').value.trim().toLowerCase()
@@ -5351,13 +5353,13 @@ function guardarUsuarioAdmin() {
     const u = DB.usuarios.find(x=>x.id===editandoUsuarioAdminId)
     const antes = { username:u.username, nombreCompleto:u.nombreCompleto, permisos:[...u.permisos] }
     u.nombreCompleto = nom; u.username = usr; u.permisos = admPermsSeleccionados
-    if (pass) u.password = pass
     registrarAuditoria('MODIFICACION_USUARIO','usuario',u.id,{ antes, despues:{ username:usr, nombreCompleto:nom, permisos:admPermsSeleccionados } })
     logActividad('MODIFICACION_USUARIO','Panel Admin','EXITOSA',{ username:usr })
     showToast('✅ Usuario actualizado')
   } else {
-    const nuevo = { id:uid(), username:usr, password:pass, nombreCompleto:nom, esAdmin:false, activo:true, permisos:admPermsSeleccionados }
+    const nuevo = { id:uid(), username:usr, nombreCompleto:nom, esAdmin:false, activo:true, permisos:admPermsSeleccionados }
     DB.usuarios.push(nuevo)
+    _admNuevaClave = pass
     registrarAuditoria('CREACION_USUARIO','usuario',nuevo.id,{ username:usr, nombre:nom, permisos:admPermsSeleccionados })
     logActividad('CREACION_USUARIO','Panel Admin','EXITOSA',{ username:usr })
     showToast('✅ Usuario creado')
@@ -5366,13 +5368,19 @@ function guardarUsuarioAdmin() {
   // Save usuario to Supabase — find by editandoUsuarioAdminId (edit) or last added (new)
   const savedId = editandoUsuarioAdminId || DB.usuarios[DB.usuarios.length-1]?.id
   const uObj = DB.usuarios.find(x=>x.id===savedId)
-  if (uObj) supaGuardar('usuarios',{
-    id:uObj.id,
-    empresa_id: empresaId,
-    username:uObj.username, password:uObj.password,
-    nombre_completo:uObj.nombreCompleto, es_admin:uObj.esAdmin,
-    activo:uObj.activo, permisos:JSON.stringify(uObj.permisos||[])
-  }).catch(e => console.warn('supaGuardar usuario:', e.message))
+  if (uObj && editandoUsuarioAdminId) {
+    // Edición: PATCH solo de lo que cambió (la clave solo si se escribió una nueva)
+    const cambios = { username:uObj.username, nombre_completo:uObj.nombreCompleto, permisos:JSON.stringify(uObj.permisos||[]) }
+    if (pass) cambios.password = pass
+    supa('usuarios','PATCH',cambios,`?id=eq.${uObj.id}`).catch(e => { console.warn('PATCH usuario:', e.message); showToast('⚠️ No se pudo guardar el usuario en el servidor','⚠️') })
+  } else if (uObj) {
+    supaGuardar('usuarios',{
+      id:uObj.id, empresa_id: empresaId, username:uObj.username, password:_admNuevaClave,
+      nombre_completo:uObj.nombreCompleto, es_admin:uObj.esAdmin,
+      activo:uObj.activo, permisos:JSON.stringify(uObj.permisos||[])
+    }).catch(e => console.warn('supaGuardar usuario:', e.message))
+  }
+  _admNuevaClave = null
   guardarDB()
   renderPanelAdmin()
 }
@@ -5381,6 +5389,7 @@ function toggleUsuarioAdmin(id) {
   const u = DB.usuarios.find(x=>x.id===id)
   if (!u||u.esAdmin) return
   u.activo = !u.activo
+  supa('usuarios','PATCH',{activo:u.activo},`?id=eq.${u.id}`).catch(e => { console.warn('PATCH activo:', e.message); showToast('⚠️ No se pudo guardar el cambio en el servidor','⚠️') })
   logActividad(u.activo?'ACTIVACION_USUARIO':'DESACTIVACION_USUARIO','Panel Admin','EXITOSA',{ username:u.username })
   guardarDB()
   showToast(u.activo?'Usuario activado':'Usuario desactivado')
@@ -8388,7 +8397,7 @@ async function cargarDesdeSupa() {
       cuotas, cobranzas
     ] = await Promise.all([
       supa('empresas',  'GET', null, `?id=eq.${eid}&select=*`),
-      supa('usuarios',  'GET', null, `?empresa_id=eq.${eid}&select=*`),
+      supa('usuarios',  'GET', null, `?empresa_id=eq.${eid}&select=id,empresa_id,username,nombre_completo,es_admin,activo,permisos`),
       supa('clientes',  'GET', null, `?empresa_id=eq.${eid}&select=*`),
       supa('creditos',  'GET', null, `?empresa_id=eq.${eid}&select=*`),
       supa('cuotas',    'GET', null, `?empresa_id=eq.${eid}&select=*`),
@@ -8425,7 +8434,6 @@ async function cargarDesdeSupa() {
     DB.usuarios = (usuarios||[]).map(u => ({
       id:             u.id,
       username:       u.username,
-      password:       u.password,
       nombreCompleto: u.nombre_completo,
       esAdmin:        u.es_admin === true || u.es_admin === 'true',
       activo:         u.activo,
