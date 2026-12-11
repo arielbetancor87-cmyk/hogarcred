@@ -1423,7 +1423,8 @@ select.form-input option{background:var(--s2)}
       <div class="topbar">
         <div><h2 class="page-title">💾 Copias de Seguridad</h2><p class="page-sub">Protegé la información del sistema</p></div>
         <div style="display:flex;gap:8px;flex-wrap:wrap">
-          <button class="btn btn-primary" onclick="crearBackupManual()">💾 Crear backup interno</button>
+          <button class="btn btn-primary" onclick="descargarCopiaServidor()" id="btn-copia-srv">⬇️ Descargar copia completa</button>
+          <button class="btn btn-ghost" onclick="crearBackupManual()">💾 Backup rápido (solo este navegador)</button>
           <button class="btn btn-ghost" onclick="exportarDatos()">📥 Exportar JSON</button>
           <button class="btn btn-ghost" onclick="importarDatos()">📂 Importar JSON</button>
         </div>
@@ -1443,6 +1444,7 @@ select.form-input option{background:var(--s2)}
         </div>
         <div class="card">
           <h3 style="font-size:14px;font-weight:700;margin-bottom:14px">📊 Estadísticas</h3>
+          <div id="bk-srv" style="margin-bottom:10px;padding:10px;border-radius:10px;background:rgba(0,224,160,.08);font-size:13px">Copia automática del servidor: consultando…</div>
           <div id="bk-stats"></div>
         </div>
       </div>
@@ -5679,7 +5681,38 @@ function guardarEmpresa() {
 // ════════════════════════════════════════════════════
 // BACKUPS
 // ════════════════════════════════════════════════════
+async function cargarEstadoBackupServidor() {
+  const box = $('bk-srv'); if (!box) return
+  try {
+    const r = await fetch('/api/backup', { method:'POST', headers:{'Content-Type':'application/json', Authorization:'Bearer '+authToken}, body: JSON.stringify({action:'ultimo'}) })
+    const j = await r.json().catch(()=>({}))
+    if (!r.ok) throw new Error(j.error||('Error '+r.status))
+    box.innerHTML = j.ultimo
+      ? `✅ <b>Copia automática del servidor</b> (cada noche, se guardan 30 días)<br>Última: ${new Date(j.ultimo.created_at).toLocaleString('es-AR')} · ${Math.round((j.ultimo.tamanio||0)/1024)} KB · ${j.total} guardadas`
+      : `⚠️ Todavía no hay copias automáticas. La primera se genera esta noche (o cuando se active el programador).`
+  } catch(e) { box.textContent = '⚠️ No se pudo consultar: ' + e.message }
+}
+
+async function descargarCopiaServidor() {
+  const btn = $('btn-copia-srv'); if (btn) { btn.disabled = true }
+  showToast('⏳ Generando copia completa desde el servidor…')
+  try {
+    const r = await fetch('/api/backup', { method:'POST', headers:{'Content-Type':'application/json', Authorization:'Bearer '+authToken}, body: JSON.stringify({action:'descargar'}) })
+    const j = await r.json().catch(()=>({}))
+    if (!r.ok) throw new Error(j.error||('Error '+r.status))
+    const blob = new Blob([JSON.stringify(j)], {type:'application/json'})
+    const a = document.createElement('a')
+    a.href = URL.createObjectURL(blob)
+    a.download = `hogarcred_copia_completa_${new Date().toISOString().slice(0,10)}.json`
+    document.body.appendChild(a); a.click(); a.remove()
+    setTimeout(()=>URL.revokeObjectURL(a.href), 5000)
+    showToast(`✅ Copia descargada: ${j.clientes.length} clientes, ${j.creditos.length} créditos, ${j.cuotas.length} cuotas, ${j.cobranzas.length} cobros`)
+  } catch(e) { showToast('❌ No se pudo generar la copia: '+e.message,'❌') }
+  if (btn) btn.disabled = false
+}
+
 function renderBackups() {
+  cargarEstadoBackupServidor()
   const stats = DB.backups
   $('bk-stats').innerHTML = `
     <div class="info-row"><span class="info-key">Total backups</span><span class="info-val">${stats.length}</span></div>
