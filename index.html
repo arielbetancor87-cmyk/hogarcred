@@ -1424,6 +1424,7 @@ select.form-input option{background:var(--s2)}
         <div><h2 class="page-title">💾 Copias de Seguridad</h2><p class="page-sub">Protegé la información del sistema</p></div>
         <div style="display:flex;gap:8px;flex-wrap:wrap">
           <button class="btn btn-primary" onclick="descargarCopiaServidor()" id="btn-copia-srv">⬇️ Descargar copia completa</button>
+          <button class="btn btn-ghost" onclick="abrirRestaurar()">♻️ Restaurar desde copia</button>
           <button class="btn btn-ghost" onclick="crearBackupManual()">💾 Backup rápido (solo este navegador)</button>
           <button class="btn btn-ghost" onclick="exportarDatos()">📥 Exportar JSON</button>
           <button class="btn btn-ghost" onclick="importarDatos()">📂 Importar JSON</button>
@@ -5709,6 +5710,112 @@ async function descargarCopiaServidor() {
     showToast(`✅ Copia descargada: ${j.clientes.length} clientes, ${j.creditos.length} créditos, ${j.cuotas.length} cuotas, ${j.cobranzas.length} cobros`)
   } catch(e) { showToast('❌ No se pudo generar la copia: '+e.message,'❌') }
   if (btn) btn.disabled = false
+}
+
+
+// ── RESTAURAR UNA COPIA DE SEGURIDAD (servidor) ─────────────────────
+async function abrirRestaurar() {
+  if (!sesion?.esAdmin) { showToast('Solo un administrador puede restaurar copias','⚠️'); return }
+  document.getElementById('ov-restaurar')?.remove()
+  const ov = document.createElement('div')
+  ov.id = 'ov-restaurar'
+  ov.style.cssText = 'position:fixed;inset:0;z-index:2000;background:rgba(0,0,0,.78);display:flex;align-items:center;justify-content:center;padding:16px;overflow:auto'
+  ov.innerHTML = `
+    <div style="background:var(--s1);border:1px solid var(--bord);border-radius:var(--r-lg);max-width:560px;width:100%;padding:22px;box-shadow:var(--shadow)">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+        <h3 style="font-size:18px;font-weight:800">♻️ Restaurar una copia</h3>
+        <button class="btn btn-ghost btn-sm" id="rs-x">✕</button>
+      </div>
+      <p style="font-size:13px;color:var(--muted);margin-bottom:14px">Antes de tocar nada, el sistema guarda automáticamente una copia del estado actual, así que siempre se puede volver atrás. No modifica usuarios ni contraseñas.</p>
+
+      <label class="form-label">¿Desde dónde?</label>
+      <select class="form-input" id="rs-origen"><option value="">Cargando copias…</option></select>
+      <div id="rs-file-box" style="display:none;margin-top:8px">
+        <input type="file" id="rs-file" accept=".json,application/json" class="form-input">
+      </div>
+
+      <label class="form-label" style="margin-top:14px">¿Cómo restaurar?</label>
+      <label style="display:flex;gap:10px;align-items:flex-start;padding:10px;border:1px solid var(--bord);border-radius:var(--r-sm);margin-bottom:8px;cursor:pointer">
+        <input type="radio" name="rs-modo" value="recuperar" checked style="margin-top:3px">
+        <span><b>Recuperar</b> <span style="color:var(--acc);font-size:12px">(recomendado)</span><br>
+        <span style="font-size:12px;color:var(--muted)">Vuelve a poner lo que se borró o se cambió. <b>No borra nada</b> de lo que hay hoy: los cobros hechos después de la copia se conservan.</span></span>
+      </label>
+      <label style="display:flex;gap:10px;align-items:flex-start;padding:10px;border:1px solid var(--bord);border-radius:var(--r-sm);cursor:pointer">
+        <input type="radio" name="rs-modo" value="reemplazar" style="margin-top:3px">
+        <span><b>Reemplazar todo</b> <span style="color:var(--danger);font-size:12px">(borra lo posterior)</span><br>
+        <span style="font-size:12px;color:var(--muted)">Deja el sistema <b>exactamente</b> como estaba en la copia. Lo cargado después (clientes, créditos, cobros) se elimina.</span></span>
+      </label>
+
+      <label class="form-label" style="margin-top:14px" id="rs-conf-lbl">Para confirmar, escribí RESTAURAR</label>
+      <input class="form-input" id="rs-conf" autocomplete="off" placeholder="RESTAURAR">
+
+      <div id="rs-msg" style="margin-top:12px;font-size:13px"></div>
+      <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:16px">
+        <button class="btn btn-ghost" id="rs-cancel">Cancelar</button>
+        <button class="btn btn-primary" id="rs-go" disabled>Restaurar</button>
+      </div>
+    </div>`
+  document.body.appendChild(ov)
+
+  const $r = (id) => ov.querySelector('#'+id)
+  const modo = () => ov.querySelector('input[name="rs-modo"]:checked').value
+  const palabra = () => modo()==='reemplazar' ? 'REEMPLAZAR' : 'RESTAURAR'
+  const msg = (html, color) => { const m=$r('rs-msg'); m.style.color = color||'var(--text)'; m.innerHTML = html }
+  const cerrar = () => ov.remove()
+  $r('rs-x').onclick = cerrar; $r('rs-cancel').onclick = cerrar
+
+  const refrescar = () => {
+    $r('rs-conf-lbl').textContent = 'Para confirmar, escribí ' + palabra()
+    $r('rs-conf').placeholder = palabra()
+    const hayOrigen = $r('rs-origen').value && ($r('rs-origen').value !== 'archivo' || $r('rs-file').files.length)
+    $r('rs-go').disabled = !(hayOrigen && $r('rs-conf').value.trim() === palabra())
+    $r('rs-file-box').style.display = $r('rs-origen').value === 'archivo' ? '' : 'none'
+  }
+  ov.addEventListener('input', refrescar); ov.addEventListener('change', refrescar)
+
+  // Cargar la lista de copias del servidor
+  const sel = $r('rs-origen')
+  try {
+    const r = await fetch('/api/restaurar', { method:'POST', headers:{'Content-Type':'application/json', Authorization:'Bearer '+authToken}, body: JSON.stringify({action:'listar'}) })
+    const j = await r.json().catch(()=>({}))
+    if (!r.ok) throw new Error(j.error || ('Error '+r.status))
+    sel.innerHTML = ''
+    const o0 = document.createElement('option'); o0.value=''; o0.textContent='— Elegí una copia —'; sel.appendChild(o0)
+    j.copias.forEach(c => {
+      const o = document.createElement('option'); o.value = c.id
+      const tipo = c.tipo==='AUTO' ? 'Automática' : c.tipo==='PRE-RESTAURAR' ? 'Guardada antes de restaurar' : String(c.tipo||'')
+      o.textContent = `${new Date(c.created_at).toLocaleString('es-AR')} · ${tipo} · ${Math.round((c.tamanio||0)/1024)} KB`
+      sel.appendChild(o)
+    })
+    const oa = document.createElement('option'); oa.value='archivo'; oa.textContent='📂 Subir un archivo .json que descargué'; sel.appendChild(oa)
+  } catch(e) { sel.innerHTML = '<option value="">No se pudo cargar</option>'; msg('⚠️ ' + String(e.message).replace(/</g,'&lt;'), 'var(--danger)') }
+
+  $r('rs-go').onclick = async () => {
+    const go = $r('rs-go'); go.disabled = true
+    msg('⏳ Guardando una copia del estado actual y restaurando… no cierres esta ventana.', 'var(--warn)')
+    try {
+      const body = { action:'restaurar', modo: modo(), confirmar: $r('rs-conf').value.trim() }
+      if ($r('rs-origen').value === 'archivo') {
+        body.origen = 'archivo'
+        try { body.datos = JSON.parse(await $r('rs-file').files[0].text()) } catch { throw new Error('El archivo no es un JSON válido.') }
+      } else { body.origen = 'servidor'; body.backup_id = $r('rs-origen').value }
+      const r = await fetch('/api/restaurar', { method:'POST', headers:{'Content-Type':'application/json', Authorization:'Bearer '+authToken}, body: JSON.stringify(body) })
+      const j = await r.json().catch(()=>({}))
+      if (!r.ok) throw new Error(j.error || ('Error '+r.status))
+      const x = j.resultado || {}
+      const borr = ['cobranzas_borrados','cuotas_borrados','creditos_borrados','clientes_borrados','firmas_borradas'].reduce((a,k)=>a+(x[k]||0),0)
+      msg(`✅ <b>Restauración completa.</b><br>Registros repuestos/actualizados: ${x.clientes||0} clientes, ${x.creditos||0} créditos, ${x.cuotas||0} cuotas, ${x.cobranzas||0} cobros, ${x.firmas||0} firmas.` +
+          (body.modo==='reemplazar' ? `<br>Registros eliminados por ser posteriores a la copia: ${borr}.` : '') +
+          `<br><br>Hay que recargar el sistema para ver los datos restaurados.`, 'var(--acc)')
+      go.textContent = 'Recargar el sistema'; go.disabled = false
+      go.onclick = () => { try { localStorage.removeItem(DB_STORAGE_KEY) } catch(e){}; location.reload() }
+      $r('rs-cancel').style.display = 'none'
+    } catch(e) {
+      msg('❌ ' + String(e.message).replace(/</g,'&lt;'), 'var(--danger)')
+      go.disabled = false
+    }
+  }
+  refrescar()
 }
 
 function renderBackups() {
